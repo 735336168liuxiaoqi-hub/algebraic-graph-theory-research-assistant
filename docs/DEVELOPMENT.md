@@ -28,9 +28,37 @@ python -X utf8 tools/checks.py --full --strict-lock
 
 首页只负责引导首次使用；安装和第一次计算维护在中英文指南，接口细节维护在对应专题。[交付验收清单](reference/LOCAL_ACCEPTANCE.md)随源码分发，不依赖本机历史报告。离线输入示例只维护 `examples/offline-inputs/` 中由工具定义生成的 JSON；若需单独分享整套示例，可运行 `tools/export_input_guides.py --overwrite --archive`（用项目 Python 执行），压缩包写入 `dist/offline-inputs.zip`，不嵌套进源码包。
 
+### Windows 下的测试临时目录
+
+临时目录层级较深时，Windows 可能在启动工作进程时返回 `WinError 267`。先核对报错中的实际工作目录和长度。可以在单独的 PowerShell 窗口中用下面的命令为本次验收指定较短的临时目录，原有测试和保护设置保持不变。
+
+```powershell
+$testTemp = New-Item -ItemType Directory -Path .\tmp -Force
+$env:TEMP = $testTemp.FullName
+$env:TMP = $testTemp.FullName
+python -X utf8 tools/checks.py --full --strict-lock
+```
+
 ## 代码结构
 
 `graphs`、`hypergraphs`、`tensors`和`algebra`存放计算；`rendering`与`schematics`负责图形；`tools`负责工具契约；`desktop`、`assistant`和`mcp`提供入口；`runtime`负责受保护执行与诊断。外部扩展和用户状态不放入基础包。
+
+### 桌面模块与回归测试
+
+桌面入口在 `graph_research/desktop/`。修改界面时，先确定状态属于具体工具、一次对话，还是两种模式共享的计算结果。
+
+| 功能 | 主要文件 | 优先运行的测试模块 |
+| --- | --- | --- |
+| 窗口与模式切换 | `shell.py`、`theme.py`、`widgets.py` | `test_desktop_localization`、`test_desktop_chat` |
+| 本地计算与历史 | `app.py`、`service.py`、`tool_sidebar.py` | `test_desktop`、`test_tool_library` |
+| 参数、草稿与图绑定 | `parameters.py`、`graph_actions.py`、`../graph_input/adapters.py` | `test_graph_input`、`test_desktop_graph_actions` |
+| 共享结果、表格和附件 | `result_view.py`、`result_table.py` | `test_result_display`、`test_desktop` |
+| 对话与历史检索 | `chat.py`、`chat_transcript.py`、`chat_history.py`、`model_service.py` | `test_desktop_chat` |
+| 成果筛选、排序与存储 | `results_center.py`、`catalog_view.py`、`../assistant/result_catalog.py` | `test_results_center`、`test_result_catalog` |
+
+`DesktopWindow` 和 `ChatWindow` 各自处理输入、运行和会话，二者从 `ResultWindow` 继承结果视图。调整历史复用逻辑时，保持预览与填参分离，并用 `bindings_from_sources` 重新核对原图、编号及参数。筛选或排序后用成果目录和唯一编号恢复选择，避免使用旧行号。
+
+### 科研任务
 
 科研任务相关代码按职责维护：
 

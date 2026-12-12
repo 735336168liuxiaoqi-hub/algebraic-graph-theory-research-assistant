@@ -57,6 +57,18 @@ class DesktopWorkspace:
 
     def history(self):return copy.deepcopy(self.session.state.get('observations',[]))
 
+    def recent_records(self, limit=12):
+        """Read-only references for the sidebar, newest first. Never copy the full session."""
+        records = self.session.state.get('observations', [])
+        start = max(0, len(records) - limit)
+        return [(i, records[i]) for i in range(len(records) - 1, start - 1, -1)]
+
+    def record_at(self, index):
+        records = self.session.state.get('observations', [])
+        if 0 <= index < len(records):
+            return records[index]
+        return None
+
     def artifacts(self,observation):
         if not observation.get('ok'):return []
         if not observation.get('execution'):return []

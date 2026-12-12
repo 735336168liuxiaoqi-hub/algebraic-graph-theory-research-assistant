@@ -321,9 +321,9 @@ class ToolRegistry:
 
     def register(self, tool):
         if tool.name in self.tools: raise ValueError("Existing tool names cannot be overwritten")
-        from graph_research.tools.contracts import enrich_tool
+        from graph_research.tools.contracts import _check_schema, enrich_tool
         enrich_tool(tool)
-        jsonschema.Draft202012Validator.check_schema(tool.parameters)
+        _check_schema(tool.parameters, jsonschema.Draft202012Validator)
         self.tools[tool.name] = tool
 
     def catalog(self, detail="full"):
@@ -341,6 +341,8 @@ class ToolRegistry:
         encoded = json.dumps(arguments, allow_nan=False)
         if len(encoded) > 100000: raise ValueError("Tool input too large")
         tool = self.tools[name]
-        with measure('argument_validation'):jsonschema.validate(arguments, tool.parameters)
+        from graph_research.tools.contracts import _validate_instances
+        with measure('argument_validation'):
+            _validate_instances(tool.parameters, (arguments,))
         with measure('tool_function'):value=tool.function(**arguments)
         with measure('result_conversion'):return json_value(value)

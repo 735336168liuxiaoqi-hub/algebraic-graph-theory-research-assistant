@@ -49,14 +49,194 @@ class DesktopTests(unittest.TestCase):
         self.assertIsNone(self.window.thread,'Desktop worker did not finish/cancel within the bounded wait')
         self.application.processEvents()
 
+    def test_tool_json_draft_roundtrip_preserves_omissions_and_pending_input(self):
+        window = self.window
+        window.select_tool("graph_spectrum")
+        window.input_tabs.setCurrentIndex(1)
+        window.json_editor.setPlainText('{"n":7,"alpha":0.25}')
+        window.input_tabs.setCurrentIndex(0)
+        self.assertEqual(window.collect_arguments(), {"n": 7, "alpha": .25})
+        window.input_tabs.setCurrentIndex(1)
+        partial = '{"n":9, "alpha":'
+        window.json_editor.setPlainText(partial)
+        window.select_tool('matrix_analysis')
+        window.select_tool('graph_spectrum')
+        self.assertEqual(window.input_tabs.currentIndex(), 1)
+        self.assertEqual(window.json_editor.toPlainText(), partial)
+        window.input_tabs.setCurrentIndex(0)
+        self.assertFalse(window.notice.isHidden())
+        self.assertEqual(window.collect_arguments(), {"n": 7, "alpha": .25})
+        window.input_tabs.setCurrentIndex(1)
+        self.assertEqual(window.json_editor.toPlainText(), partial)
+        window.reset_parameters()
+        self.assertTrue(window.notice.isHidden())
+        self.assertEqual(window.input_tabs.currentIndex(), 0)
+        self.assertNotEqual(window.json_editor.toPlainText(), partial)
+        window.fields['n'].set_value(9)
+        window.select_tool('graph_invariants')
+        window.new_session()
+        window.select_tool('graph_spectrum')
+        self.assertNotEqual(window.collect_arguments().get('n'), 9)
+
+    def test_incomplete_form_never_executes_older_json(self):
+        window = self.window
+        window.select_tool('graph_spectrum')
+        window.fill_arguments({"n": 5, "alpha": .2})
+        window.fields['alpha'].editor.setText('1e')
+        window.input_tabs.setCurrentIndex(1)
+        window.select_tool('graph_invariants')
+        window.select_tool('graph_spectrum')
+        self.assertFalse(window.notice.isHidden())
+        with self.assertRaises(ValueError):
+            window.collect_arguments()
+        with self.assertRaises(ValueError):
+            window.input_tabs.prepare_graph_edit()
+        window.input_tabs.setCurrentIndex(0)
+        self.assertEqual(window.fields['alpha'].editor.text(), '1e')
+        window.fields['alpha'].editor.setText('1e-1')
+        window.input_tabs.setCurrentIndex(1)
+        self.assertEqual(window.collect_arguments()['alpha'], .1)
+
+    def test_sidebar_keyboard_search_navigation_and_run(self):
+        from PySide6.QtTest import QTest
+        w = self.window
+        w.show()
+        w.activateWindow()
+        w.fields['n'].editor.setFocus()
+        self.application.processEvents()
+        QTest.keyClick(w.fields['n'].editor, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
+        self.assertTrue(w.search.hasFocus())
+        w.search.setText('no_such_graph_xyz')
+        self.assertFalse(w.sidebar.no_matches.isHidden())
+        w.search.setText('spectrum α')
+        self.assertFalse(w.items['graph_spectrum'].isHidden())
+        w.search.setText('graph_spectrum')
+        QTest.keyClick(w.search, Qt.Key.Key_Return)
+        self.assertEqual(w.current_tool, 'graph_spectrum')
+        w.search.clear()
+        w.tool_tree.setCurrentItem(w.items['graph_invariants'])
+        self.assertEqual(w.current_tool, 'graph_invariants')
+        w.fields['n'].set_value(7)
+        w.fields['n'].editor.setFocus()
+        with patch.object(w, '_start_tool_call') as start:
+            QTest.keyClick(w.fields['n'].editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[1]['n'], 7)
+
+    def test_batch_can_append_to_an_empty_form_and_keeps_invalid_edits(self):
+        from graph_research.graph_input import parse_graph
+        w = self.window
+        w.select_tool('graph_batch_study')
+        w.reset_parameters()
+        w.apply_graph(parse_graph('a b'))
+        w.apply_graph(parse_graph('x y\ny z'))
+        cases = w.fields['cases']
+        self.assertEqual(len(cases.read()), 2)
+        self.assertEqual(set(w.graph_bindings), {'case0', 'case1'})
+        cases.editor.setPlainText('[{')
+        with self.assertRaises(ValueError):
+            w.apply_graph(parse_graph('a b'))
+        self.assertEqual(cases.editor.toPlainText(), '[{')
+
+    def test_history_limits_work_and_revalidates_saved_labels_before_reuse(self):
+        import copy
+        from graph_research.graph_input import parse_graph
+        from graph_research.graph_input.adapters import validate_bindings
+        w = self.window
+        w.apply_graph(parse_graph('u v\nv w'))
+        args = w.collect_arguments()
+        sources = validate_bindings(w.definition, args, list(w.graph_bindings.values()))
+        record = {'tool': 'graph_invariants', 'arguments': args, 'graph_inputs': sources,
+                  'ok': True, 'result': {'order': 3}}
+        original = copy.deepcopy(record)
+        self.workspace.session.state['observations'] = [record] * 14
+        w.select_tool('matrix_analysis')
+        with patch.object(self.workspace, 'history', side_effect=AssertionError('Copied all records')):
+            w.refresh_history()
+            self.assertEqual(w.recent.count(), 12)
+            self.assertEqual(w.recent.item(0).data(Qt.ItemDataRole.UserRole), 13)
+            w.recent.setCurrentRow(1)
+            self.assertEqual(w.current_tool, 'matrix_analysis')
+            with patch.object(w, '_start_tool_call') as start:
+                w.sidebar.reuse.click()
+            start.assert_not_called()
+        self.assertEqual(w.current_tool, 'graph_invariants')
+        self.assertEqual(w.collect_arguments(), args)
+        self.assertEqual(validate_bindings(w.definition, args, list(w.graph_bindings.values())), sources)
+        w.fields['n'].set_value(9)
+        self.assertEqual(record, original)
+        record['graph_inputs'][0]['vertex_mapping'] = []
+        with patch.object(QMessageBox, 'warning', return_value=QMessageBox.StandardButton.Ok) as warning:
+            w.reuse_record(0)
+            warning.assert_called_once()
+        self.assertEqual(w.fields['n'].read(), 9)
+        w.refresh_history(select_latest=False)
+        self.assertIsNone(w.recent.currentItem())
+        self.assertFalse(w.sidebar.reuse.isEnabled())
+
+    def test_result_preview_converts_graph_once_per_displayed_record(self):
+        from graph_research.desktop import graph_actions
+        w = self.window
+        record = {'tool': 'graph_invariants', 'arguments': {'kind': 'path', 'n': 3},
+                  'ok': True, 'result': {'order': 3}}
+        with patch.object(graph_actions, 'observation_graphs', wraps=graph_actions.observation_graphs) as convert:
+            with patch.object(w.result_canvas, 'set_graph', wraps=w.result_canvas.set_graph) as layout:
+                w.show_observation(record)
+                w._refresh_result_actions()
+                layout.assert_not_called()
+                w.preview_result_graph()
+                w.result_tabs.setCurrentIndex(0)
+                w.preview_result_graph()
+                layout.assert_called_once()
+            self.assertEqual(w._result_graphs()[0][1].order, 3)
+            self.assertEqual(convert.call_count, 1)
+            record['arguments']['n'] = 6
+            w.show_observation(record)
+            self.assertEqual(w._result_graphs()[0][1].order, 6)
+            self.assertEqual(convert.call_count, 2)
+            w.clear_result()
+            self.assertFalse(w._result_graphs())
+
+    def test_form_preserves_unicode_labels_and_numeric_strings(self):
+        from graph_research.desktop.parameters import ParameterField
+        guide = {'format':'JSON','omission':''}
+        field = ParameterField('vertices', {'type':'array'}, guide, True)
+        labels = ["01", "x\u00a0A", "x\u2028A", "x\u2029A", 1]
+        field.set_value(labels)
+        self.assertEqual(field.read(), labels)
+        text = ParameterField('name', {'type':['string','number']}, guide, True)
+        for value in ('  A  ', '"abc"', '1', '2.0', ''):
+            text.set_value(value)
+            self.assertEqual(text.read(), value)
+        field.deleteLater()
+        text.deleteLater()
+
     def test_all_visible_native_tool_examples_fit_the_native_forms(self):
-        for name in self.window.items:
-            with self.subTest(tool=name):
-                self.window.select_tool(name);self.window.apply_example();arguments=self.window.collect_arguments()
-                import jsonschema
-                jsonschema.validate(arguments,self.workspace.registry.tools[name].parameters)
-                self.application.processEvents()
-        self.assertEqual(len(self.window.items),41)
+        import jsonschema
+        window = self.window
+        for name in window.items:
+            window.select_tool(name)
+            examples = window.definition["documentation"]["examples"]
+            self.assertTrue(examples, name)
+            if len(examples) > 1:
+                self.assertEqual(len(window.examples_menu.actions()), len(examples))
+            for index, example in enumerate(examples):
+                with self.subTest(tool=name, example=index):
+                    if len(examples) > 1:
+                        window.examples_menu.actions()[index].trigger()
+                    else:
+                        window.apply_example()
+                    arguments = window.collect_arguments()
+                    jsonschema.validate(arguments, self.workspace.registry.tools[name].parameters)
+                    for key, value in example["arguments"].items():
+                        self.assertEqual(arguments[key], value)
+                    window.input_tabs.setCurrentIndex(1)
+                    self.assertEqual(window.collect_arguments(), arguments)
+                    window.input_tabs.setCurrentIndex(0)
+                    self.assertEqual(window.collect_arguments(), arguments)
+            self.application.processEvents()
+        self.assertEqual(len(window.items), 41)
+        self.assertFalse(self.workspace.history())
 
     def test_drawing_menu_integrates_layout_and_legacy_selection_routes_to_structure_plot(self):
         self.assertNotIn('hypergraph_editor',self.window.items)

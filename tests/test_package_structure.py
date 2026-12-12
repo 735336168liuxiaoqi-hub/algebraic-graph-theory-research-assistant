@@ -1,7 +1,9 @@
 """Public compatibility and dependency boundaries of functional packages."""
 import ast
+from contextlib import redirect_stdout
 import hashlib
 import inspect
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -90,6 +92,25 @@ from graph_research.cli import main
 sys.argv=['graph-research','catalog','--detail','index']
 assert main()==0
 """,{'matplotlib','langgraph','httpx','sage'})
+
+    def test_command_help_uses_its_own_options_without_loading_tools(self):
+        from graph_research.cli import main
+        cases = [
+            (['catalog', '--help'], '--detail'),
+            (['offline', '-h'], '--describe'),
+            (['protect', 'restore', '--help'], '--destination'),
+            (['cancel', '-h'], 'SESSION'),
+            (['call', '--help'], 'JSON_ARGUMENTS'),
+            (['--help'], '--version'),
+        ]
+        with patch('graph_research.tools.registry.ToolRegistry', side_effect=AssertionError):
+            for argv, expected in cases:
+                with self.subTest(argv=argv), patch.object(sys, 'argv', ['graph-research', *argv]):
+                    output = io.StringIO()
+                    with redirect_stdout(output), self.assertRaises(SystemExit) as caught:
+                        main()
+                    self.assertEqual(caught.exception.code, 0)
+                    self.assertIn(expected, output.getvalue())
 
     def test_native_approval_state_is_shared_without_importing_gui_or_mcp(self):
         self._isolated("""

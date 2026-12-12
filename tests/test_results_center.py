@@ -3,21 +3,123 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 try:
+    from PySide6.QtCore import QItemSelectionModel, Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication,QDialog,QMessageBox
-    from graph_research.desktop.results_center import ResultsCenter,CleanupPreview,collect_sources
-    from graph_research.desktop.service import DesktopWorkspace
+except ImportError:
+    QT_AVAILABLE = False
+else:
+    from graph_research.desktop.i18n import language, set_language
+    from graph_research.desktop.results_center import ResultsCenter, CleanupPreview, collect_sources
     from graph_research.desktop.model_service import ModelWorkspace
-    QT_AVAILABLE=True
-except ImportError:QT_AVAILABLE=False
+    QT_AVAILABLE = True
 
-from graph_research.assistant.result_catalog import ResultCatalog
+from graph_research.assistant.result_catalog import ResultCatalog, ResultPreferences
 from graph_research.assistant.result_cleanup import ResultCleanup
 from tests.test_feature_workflow import ScriptedModel
+
+
+@unittest.skipUnless(QT_AVAILABLE, 'Optional Qt desktop dependency unavailable')
+class CatalogViewTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self.app.setQuitOnLastWindowClosed(False)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        preferences = ResultPreferences(root / 'prefs.json', root / 'results')
+        self.center = ResultsCenter(SimpleNamespace(results_preferences=preferences))
+        end = time.monotonic() + 10
+        while self.center.thread is not None and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertIsNone(self.center.thread)
+        self.addCleanup(self.center.deleteLater)
+        self.addCleanup(self.center.close)
+        self.table = self.center.table
+        self.rows = [
+            dict(results_root='A', id='abc', title='P5', project='图谱',
+                 pinned=True, mode='api', state='ready', updated=10, bytes=1050,
+                 latest_bundle={'archive': 'A/科研对话.zip', 'availability': 'ready'}),
+            dict(results_root='B', id='abc', title='P6', project='图谱',
+                 pinned=False, mode='offline', state='ready', updated=9, bytes=560,
+                 latest_bundle={'archive': 'B/P6.zip', 'availability': 'ready'}),
+            dict(results_root='B', id='def', title='快照', project='谱极值',
+                 pinned=True, mode='api', state='ready', updated=8, bytes=0,
+                 latest_bundle=None),
+        ]
+        self.center.loaded(self.rows)
+
+    def test_reordering_and_filtering_keep_only_selected_identities(self):
+        self.table.selectRow(0)
+        self.table.selectionModel().select(
+            self.table.model().index(2, 0),
+            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        self.rows[1]['updated'] = 12
+        self.center.loaded(self.rows)
+        self.assertCountEqual(self.center.selected(), [self.rows[0], self.rows[2]])
+        self.center.search.setText('P5')
+        self.assertEqual(self.center.selected(), [self.rows[0]])
+        self.center.search.setText('P6')
+        self.assertFalse(self.center.selected())
+        self.assertFalse(self.center.cleanup_button.isEnabled())
+        self.assertFalse(self.center.detail.toolTip())
+
+    def test_sort_by_size_uses_numeric_values_and_survives_refresh(self):
+        self.table.selectRow(0)
+        header = self.table.horizontalHeader()
+        header.setSortIndicator(4, Qt.SortOrder.AscendingOrder)
+        self.assertEqual([row['bytes'] for row in self.table.model().rows], [0, 560, 1050])
+        self.assertEqual(self.center.selected(), [self.rows[0]])
+        self.center.loaded(self.rows)
+        self.assertEqual(self.table.currentIndex().row(), 2)
+        self.assertEqual(self.center.selected(), [self.rows[0]])
+
+    def test_search_combines_terms_and_reset_clears_all_filters(self):
+        self.center.search.setText('图谱 abc p5')
+        self.center.mode.setCurrentIndex(self.center.mode.findData('api'))
+        self.center.only_pinned.setChecked(True)
+        self.assertEqual(self.center.count_label.text(), '1 / 3')
+        self.center.search.setText('P6')
+        self.assertEqual(self.table.rowCount(), 0)
+        self.assertIn('没有匹配', self.center.detail.text())
+        self.center.reset_button.click()
+        self.assertEqual(self.center.count_label.text(), '3 / 3')
+        self.assertFalse(self.center.reset_button.isEnabled())
+        self.table.selectRow(2)
+        self.assertFalse(self.center.open_button.isEnabled())
+        self.assertTrue(self.center.versions_button.isEnabled())
+
+    def test_keyboard_search_selects_a_match_without_opening_location(self):
+        self.center.show()
+        self.app.processEvents()
+        self.center.search.setText('P6')
+        self.center.search.setFocus()
+        with patch('graph_research.desktop.results_center.QFileDialog.getExistingDirectory',
+                   return_value='') as location:
+            QTest.keyClick(self.center.search, Qt.Key.Key_Return)
+            location.assert_not_called()
+        self.assertEqual(self.center.selected(), [self.rows[1]])
+        QTest.keyClick(self.table, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.center.search.selectedText(), 'P6')
+
+    def test_language_switch_preserves_titles_paths_and_selected_identity(self):
+        self.addCleanup(set_language, language())
+        self.table.selectRow(0)
+        set_language('en')
+        model = self.table.model()
+        self.assertEqual(model.index(2, 0).data(), '快照')
+        self.assertEqual(model.index(0, 5).data(), 'Saved')
+        self.assertEqual(model.index(0, 6).data(), 'Yes')
+        self.assertEqual(self.center.detail.text(), 'A/科研对话.zip')
+        self.assertEqual(self.center.selected(), [self.rows[0]])
 
 
 @unittest.skipUnless(QT_AVAILABLE,'Optional Qt desktop dependency unavailable')

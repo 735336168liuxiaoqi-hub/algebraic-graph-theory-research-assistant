@@ -1153,5 +1153,15 @@
   "模式未切换": "Mode not changed",
   "在新对话开始前选择：先明确研究范围和核验方法，再按计划执行；可分批统计并根据结果调整。": "Select before starting a new conversation: define scope and verification, execute a plan, and adjust after batched results.",
   "科研实验流程已完成": "Research workflow completed",
-  "科研实验保留部分结果": "Research workflow has partial results"
+  "科研实验保留部分结果": "Research workflow has partial results",
+  "复制原文": "Copy source",
+  "复制完整回答，保留公式与 Markdown": "Copy the full answer with formulas and Markdown",
+  "已复制回答原文": "Answer source copied",
+  "成果数量": "Result count",
+  "按首个问题搜索，回车打开首条匹配对话": "Search by first question. Press Enter to open the first match.",
+  "搜索历史对话": "Search conversations",
+  "搜索成果名称、课题或编号（Ctrl+F）": "Search by name, project or ID (Ctrl+F)",
+  "没有匹配的对话": "No matching conversations",
+  "没有匹配的成果，请调整或清除筛选条件。": "No matching results. Adjust or clear the filters.",
+  "清除筛选": "Clear filters"
 }

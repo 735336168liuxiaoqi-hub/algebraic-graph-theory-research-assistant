@@ -4382,6 +4382,13 @@
     "model_callable": false
   },
   {
+    "python_api": "graph_research.graph_input.adapters.bindings_from_sources",
+    "signature": "(definition, arguments, sources)",
+    "docstring": "Return usable graph patches only after revalidating their provenance.",
+    "documentation_status": "has_docstring",
+    "model_callable": false
+  },
+  {
     "python_api": "graph_research.graph_input.adapters.bound_inputs",
     "signature": "(bindings, arguments)",
     "docstring": "Exclude stale maps after manual graph edits; never label changed arguments as original data.",
@@ -5322,8 +5329,8 @@
   {
     "python_api": "graph_research.assistant.result_catalog.ResultCatalog.list_sources",
     "signature": "(self)",
-    "docstring": "",
-    "documentation_status": "needs_detail",
+    "docstring": "Read counts and latest artifacts from the same SQLite snapshot.",
+    "documentation_status": "has_docstring",
     "model_callable": false
   },
   {

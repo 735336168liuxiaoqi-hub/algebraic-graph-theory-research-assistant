@@ -2,16 +2,21 @@
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject,QThread,Signal,Qt,QUrl,QItemSelectionModel
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QVBoxLayout,QHBoxLayout,QHeaderView,QAbstractItemView,QDialogButtonBox,QApplication
-from .widgets import QDialog,QPushButton,QLineEdit,QComboBox,QTableWidget,QMessageBox,QFileDialog,QFormLayout,QCheckBox,QTreeWidget,QTreeWidgetItem,QLabel,QTableWidgetItem
-from graph_research.assistant.result_catalog import ResultCatalog,resolve_bundle
-from graph_research.assistant.result_cleanup import ResultCleanup
-from graph_research.runtime.storage import read_json,write_json,exclusive_lock
-from .app import label
+from PySide6.QtCore import QObject, QSignalBlocker, QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QDialogButtonBox, QHeaderView, QHBoxLayout, QVBoxLayout,
+)
 
-MODES={'offline':'本地工具','api':'科研对话','mcp':'主agent任务'}
+from graph_research.assistant.result_catalog import ResultCatalog, resolve_bundle
+from graph_research.assistant.result_cleanup import ResultCleanup
+from graph_research.runtime.storage import exclusive_lock, read_json, write_json
+from .catalog_view import MODES, CatalogView, available, size_text
+from .widgets import (
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QLineEdit, QMessageBox,
+    QPushButton, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, label,
+)
+
 CLEANUP_MODES={'temporary':'临时文件','old_auto':'旧自动包','task':'整个任务'}
 
 
@@ -22,19 +27,13 @@ class ResultEvents(QObject):
 RESULT_EVENTS=ResultEvents()
 
 
-def size_text(value):
-    if value<1024:return str(value)+' B'
-    if value<1024**2:return f'{value/1024:.1f} KiB'
-    if value<1024**3:return f'{value/1024**2:.1f} MiB'
-    return f'{value/1024**3:.2f} GiB'
-
-
 def collect_sources(preferences):
-    rows=[]
+    rows = []
     for root in preferences.read()['roots']:
-        catalog=ResultCatalog(root)
-        if catalog.database.is_file():rows.extend(catalog.list_sources())
-    return sorted(rows,key=lambda row:row['updated'],reverse=True)
+        catalog = ResultCatalog(root)
+        if catalog.database.is_file():
+            rows.extend(catalog.list_sources())
+    return sorted(rows, key=lambda row: row['updated'], reverse=True)
 
 
 class CenterWorker(QObject):
@@ -73,94 +72,211 @@ class CleanupPreview(QDialog):
 
 
 class ResultsCenter(QDialog):
-    changed=Signal()
-    def __init__(self,workspace,parent=None):
-        super().__init__(parent);self.workspace=workspace;self.preferences=workspace.results_preferences;self.thread=None;self.worker=None;self.after=None;self.response=None;self.rows=[]
-        self.setWindowTitle('成果中心');screen=QApplication.primaryScreen().availableGeometry();self.resize(min(1060,screen.width()-50),min(760,screen.height()-70))
+    changed = Signal()
+
+    def __init__(self, workspace, parent=None):
+        super().__init__(parent)
+        self.workspace = workspace
+        self.preferences = workspace.results_preferences
+        self.thread = self.worker = self.after = self.response = None
+        self.setWindowTitle('成果中心')
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1060, screen.width() - 50), min(760, screen.height() - 70))
         self.changed.connect(RESULT_EVENTS.changed.emit)
-        outer=QVBoxLayout(self);header=QHBoxLayout();header.addWidget(label('成果中心','title'));header.addStretch()
-        self.location=QPushButton('保存位置');self.location.setToolTip('新会话使用新位置；已有成果保留原位置，MCP服务重连后生效。');self.location.clicked.connect(self.choose_directory);header.addWidget(self.location);outer.addLayout(header)
-        self.directory_label=label(str(self.preferences.active),'muted');outer.addWidget(self.directory_label)
-        row=QHBoxLayout();self.search=QLineEdit();self.search.setPlaceholderText('搜索成果名称、课题或编号');self.search.textChanged.connect(self.render);row.addWidget(self.search,1)
-        self.mode=QComboBox();self.mode.addItem('全部来源',None)
-        for key,value in MODES.items():self.mode.addItem(value,key)
-        self.mode.currentIndexChanged.connect(self.render);row.addWidget(self.mode)
-        self.only_pinned=QCheckBox('只看保留');self.only_pinned.toggled.connect(self.render);row.addWidget(self.only_pinned)
-        self.refresh_button=QPushButton('刷新');self.refresh_button.clicked.connect(self.refresh);row.addWidget(self.refresh_button);outer.addLayout(row)
-        self.table=QTableWidget(0,7);self.table.setHorizontalHeaderLabels(['成果名称','课题','来源','更新时间','包大小','状态','保留'])
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows);self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);self.table.setAlternatingRowColors(True)
-        self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
-        for i in range(1,7):self.table.horizontalHeader().setSectionResizeMode(i,QHeaderView.ResizeMode.ResizeToContents)
-        self.table.itemDoubleClicked.connect(lambda item:self.open_result());self.table.itemSelectionChanged.connect(self.selection_changed);outer.addWidget(self.table,1)
-        self.detail=label('计算完成后，成果会自动显示在这里。','muted');outer.addWidget(self.detail)
-        self.feedback=label('','muted');outer.addWidget(self.feedback)
-        first=QHBoxLayout();self.import_button=QPushButton('导入旧成果');self.import_button.clicked.connect(self.import_legacy);first.addWidget(self.import_button)
-        self.recycle_button=QPushButton('回收区');self.recycle_button.clicked.connect(self.open_recycle);first.addWidget(self.recycle_button);first.addStretch()
-        self.rename_button=QPushButton('名称与课题');self.rename_button.clicked.connect(self.rename_result);first.addWidget(self.rename_button)
-        self.pin_button=QPushButton('标记保留');self.pin_button.clicked.connect(self.toggle_pin);first.addWidget(self.pin_button)
-        self.cleanup_button=QPushButton('清理');self.cleanup_button.setObjectName('stop');self.cleanup_button.clicked.connect(self.choose_cleanup);first.addWidget(self.cleanup_button);outer.addLayout(first)
-        row=QHBoxLayout();self.close_button=QPushButton('关闭');self.close_button.clicked.connect(self.reject);row.addWidget(self.close_button);row.addStretch()
-        self.snapshot_button=QPushButton('保存快照');self.snapshot_button.clicked.connect(self.snapshot);row.addWidget(self.snapshot_button)
-        self.versions_button=QPushButton('历史版本');self.versions_button.clicked.connect(self.open_versions);row.addWidget(self.versions_button)
-        self.folder_button=QPushButton('所在文件夹');self.folder_button.clicked.connect(self.open_folder);row.addWidget(self.folder_button)
-        self.open_button=QPushButton('打开成果');self.open_button.setObjectName('primary');self.open_button.clicked.connect(self.open_result);row.addWidget(self.open_button);outer.addLayout(row)
+        outer = QVBoxLayout(self)
+        header = QHBoxLayout()
+        header.addWidget(label('成果中心', 'title'))
+        header.addStretch()
+        self.location = QPushButton('保存位置')
+        self.location.setToolTip('新会话使用新位置；已有成果保留原位置，MCP服务重连后生效。')
+        self.location.clicked.connect(self.choose_directory)
+        header.addWidget(self.location)
+        outer.addLayout(header)
+        self.directory_label = label(str(self.preferences.active), 'muted', raw=True)
+        outer.addWidget(self.directory_label)
+        outer.addLayout(self.build_filters())
+        self.table = CatalogView(self)
+        self.table.horizontalHeader().sortIndicatorChanged.connect(self.render)
+        self.table.activated.connect(self.open_result)
+        self.table.selectionModel().selectionChanged.connect(self.selection_changed)
+        outer.addWidget(self.table, 1)
+        self.detail = label('计算完成后，成果会自动显示在这里。', 'muted')
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        outer.addWidget(self.detail)
+        self.feedback = label('', 'muted')
+        outer.addWidget(self.feedback)
+        self.build_actions(outer)
+        # Return in the search box should never trigger the first dialog button.
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
         self.refresh()
 
-    def start(self,function,after=None,message='正在处理…'):
-        if self.thread is not None:return
-        self.after=after;self.response=None;self.thread=QThread(self);self.worker=CenterWorker(function);self.worker.moveToThread(self.thread)
-        self.thread.started.connect(self.worker.run);self.worker.done.connect(self.receive);self.worker.done.connect(self.thread.quit);self.worker.done.connect(self.worker.deleteLater);self.thread.finished.connect(self.worker_finished)
-        self.feedback.setText(message);self.controls(False);self.thread.start()
+    def build_actions(self, outer):
+        def action(layout, title, callback):
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+            return button
 
-    def receive(self,result):self.response=result
+        manage = QHBoxLayout()
+        self.import_button = action(manage, '导入旧成果', self.import_legacy)
+        self.recycle_button = action(manage, '回收区', self.open_recycle)
+        manage.addStretch()
+        self.rename_button = action(manage, '名称与课题', self.rename_result)
+        self.pin_button = action(manage, '标记保留', self.toggle_pin)
+        self.cleanup_button = action(manage, '清理', self.choose_cleanup)
+        self.cleanup_button.setObjectName('stop')
+        outer.addLayout(manage)
+
+        access = QHBoxLayout()
+        self.close_button = action(access, '关闭', self.reject)
+        access.addStretch()
+        self.snapshot_button = action(access, '保存快照', self.snapshot)
+        self.versions_button = action(access, '历史版本', self.open_versions)
+        self.folder_button = action(access, '所在文件夹', self.open_folder)
+        self.open_button = action(access, '打开成果', self.open_result)
+        self.open_button.setObjectName('primary')
+        outer.addLayout(access)
+
+    def build_filters(self):
+        row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText('搜索成果名称、课题或编号（Ctrl+F）')
+        self.search.textChanged.connect(self.render)
+        self.search.returnPressed.connect(self.focus_results)
+        self.find_shortcut = QShortcut(QKeySequence.StandardKey.Find, self, self.focus_search)
+        row.addWidget(self.search, 1)
+        self.mode = QComboBox()
+        self.mode.addItem('全部来源', None)
+        for key, value in MODES.items():
+            self.mode.addItem(value, key)
+        self.mode.currentIndexChanged.connect(self.render)
+        row.addWidget(self.mode)
+        self.only_pinned = QCheckBox('只看保留')
+        self.only_pinned.toggled.connect(self.render)
+        row.addWidget(self.only_pinned)
+        self.reset_button = QPushButton('清除筛选')
+        self.reset_button.setEnabled(False)
+        self.reset_button.clicked.connect(self.clear_filters)
+        row.addWidget(self.reset_button)
+        self.count_label = label('', 'muted')
+        self.count_label.setToolTip('成果数量')
+        self.count_label.setWordWrap(False)
+        row.addWidget(self.count_label)
+        self.refresh_button = QPushButton('刷新')
+        self.refresh_button.setShortcut('F5')
+        self.refresh_button.clicked.connect(self.refresh)
+        row.addWidget(self.refresh_button)
+        return row
+
+    def focus_search(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def focus_results(self):
+        if self.table.rowCount():
+            if not self.selected():
+                self.table.selectRow(0)
+            self.table.setFocus()
+
+    def clear_filters(self):
+        with QSignalBlocker(self.search), QSignalBlocker(self.mode), QSignalBlocker(self.only_pinned):
+            self.search.clear()
+            self.mode.setCurrentIndex(0)
+            self.only_pinned.setChecked(False)
+        self.render()
+        self.focus_search()
+
+    def start(self, function, after=None, message='正在处理…'):
+        if self.thread is not None:
+            return
+        self.after = after
+        self.thread = QThread(self)
+        self.worker = CenterWorker(function)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.done.connect(self.receive)
+        self.worker.done.connect(self.thread.quit)
+        self.worker.done.connect(self.worker.deleteLater)
+        self.thread.finished.connect(self.worker_finished)
+        self.feedback.setText(message)
+        self.controls(False)
+        self.thread.start()
+
+    def receive(self, result):
+        self.response = result
 
     def worker_finished(self):
-        thread=self.thread;self.thread=None;self.worker=None;thread.deleteLater();self.controls(True);result=self.response;after=self.after;self.after=None
-        if not result or not result['ok']:self.feedback.setText((result or {}).get('error','操作未完成。'));return
-        self.feedback.setText('');
-        if after:after(result['value'])
+        result, after = self.response, self.after
+        self.thread.deleteLater()
+        self.thread = self.worker = self.response = self.after = None
+        self.controls(True)
+        if not result or not result['ok']:
+            self.feedback.setText((result or {}).get('error', '操作未完成。'))
+            return
+        self.feedback.setText('')
+        if after:
+            after(result['value'])
 
-    def controls(self,enabled):
-        for widget in (self.location,self.refresh_button,self.import_button,self.recycle_button,self.rename_button,self.pin_button,self.cleanup_button,self.close_button,self.snapshot_button,self.versions_button,self.folder_button,self.open_button):widget.setEnabled(enabled)
-        if enabled:self.selection_changed()
+    def controls(self, enabled):
+        for widget in (self.location, self.refresh_button, self.import_button,
+                       self.recycle_button, self.close_button):
+            widget.setEnabled(enabled)
+        self.selection_changed()
 
-    def refresh(self):self.start(lambda:collect_sources(self.preferences),self.loaded,'正在读取成果索引…')
+    def refresh(self):
+        self.start(lambda: collect_sources(self.preferences), self.loaded, '正在读取成果索引…')
 
-    def loaded(self,rows):self.rows=rows;self.render()
+    def loaded(self, rows):
+        self.table.set_sources(rows)
+        self.render()
 
-    def render(self,*args):
-        selected={(r['results_root'],r['id']) for r in self.selected()};needle=self.search.text().strip().lower();mode=self.mode.currentData()
-        rows=[r for r in self.rows if r['state']=='ready' and (not mode or r['mode']==mode) and (not self.only_pinned.isChecked() or r['pinned'])
-              and (not needle or needle in (r['title']+' '+r['project']+' '+r['id']).lower())]
-        self.table.setRowCount(len(rows))
-        for i,row in enumerate(rows):
-            bundle=row.get('latest_bundle') or {};availability=bundle.get('availability','missing')
-            values=[row['title'],row['project'],MODES.get(row['mode'],row['mode']),datetime.fromtimestamp(row['updated']).strftime('%m-%d %H:%M'),size_text(row['bytes']),
-                    '已保存' if availability=='ready' else '文件不可用','是' if row['pinned'] else '']
-            for j,value in enumerate(values):
-                item=QTableWidgetItem(value,ui=j in (2,5,6));item.setData(Qt.ItemDataRole.UserRole,row);item.setToolTip('成果编号：'+row['id']+'\n'+str(bundle.get('archive','')));self.table.setItem(i,j,item)
-            if (row['results_root'],row['id']) in selected:self.table.selectionModel().select(self.table.model().index(i,0),QItemSelectionModel.SelectionFlag.Select|QItemSelectionModel.SelectionFlag.Rows)
+    def render(self, *args):
+        query = self.search.text()
+        mode = self.mode.currentData()
+        pinned = self.only_pinned.isChecked()
+        self.table.apply_filters(query, mode, pinned)
+        self.reset_button.setEnabled(bool(query or mode or pinned))
+        self.count_label.setText(f'{self.table.rowCount()} / {self.table.total}')
         self.selection_changed()
 
     def selected(self):
-        return [self.table.item(index.row(),0).data(Qt.ItemDataRole.UserRole) for index in self.table.selectionModel().selectedRows() if self.table.item(index.row(),0)]
+        return self.table.selected_rows()
 
     def selection_changed(self):
-        if not hasattr(self,'open_button'):return
-        rows=self.selected();single=len(rows)==1;busy=self.thread is not None
-        for widget in (self.open_button,self.folder_button,self.rename_button,self.snapshot_button,self.versions_button):widget.setEnabled(single and not busy)
-        for widget in (self.pin_button,self.cleanup_button):widget.setEnabled(bool(rows) and not busy)
+        rows = self.selected()
+        single = len(rows) == 1
+        idle = self.thread is None
+        for widget in (self.folder_button, self.rename_button, self.snapshot_button, self.versions_button):
+            widget.setEnabled(single and idle)
+        self.open_button.setEnabled(single and idle and available(rows[0]))
+        self.pin_button.setEnabled(bool(rows) and idle)
+        self.cleanup_button.setEnabled(bool(rows) and idle)
         self.pin_button.setText('取消保留' if rows and all(r['pinned'] for r in rows) else '标记保留')
+        self.detail.setToolTip('')
         if single:
-            bundle=rows[0].get('latest_bundle') or {};self.detail.setText(str(bundle.get('archive') or '尚无可用成果包'));self.detail.setToolTip('成果编号：'+rows[0]['id'])
-        else:self.detail.setText(f'已选择 {len(rows)} 项成果' if rows else '选择成果可打开、归类、保留或清理。')
+            archive = (rows[0].get('latest_bundle') or {}).get('archive')
+            if archive:
+                self.detail.setRawText(str(archive))
+            else:
+                self.detail.setText('尚无可用成果包')
+            self.detail.setToolTip('成果编号：' + rows[0]['id'])
+        elif rows:
+            self.detail.setText(f'已选择 {len(rows)} 项成果')
+        elif not self.table.total:
+            self.detail.setText('计算完成后，成果会自动显示在这里。')
+        elif not self.table.rowCount():
+            self.detail.setText('没有匹配的成果，请调整或清除筛选条件。')
+        else:
+            self.detail.setText('选择成果可打开、归类、保留或清理。')
 
     def changed_refresh(self,*args):self.changed.emit();self.refresh()
 
     def open_result(self):
         rows=self.selected()
-        if len(rows)!=1:return
+        if len(rows) != 1 or not self.open_button.isEnabled():
+            return
         row=rows[0]
         def verify():
             from graph_research.assistant.results import verify_bundle

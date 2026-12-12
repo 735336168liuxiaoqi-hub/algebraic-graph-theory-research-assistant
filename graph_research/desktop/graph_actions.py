@@ -139,11 +139,11 @@ def presentation_call(graph,definition,options=None):
     return definition['name'],arguments,[binding]
 
 
-def presentation_title(observation,registry):
+def presentation_title(observation,registry,*,graphs=None):
     name=observation.get('tool')
     if name not in ('hypergraph_plot','hypergraph_editor'):return None
     try:
-        graphs=observation_graphs(observation,registry)
+        if graphs is None:graphs=observation_graphs(observation,registry)
         if graphs and graphs[0][1].graph_type=='graph':return '普通图结构图'
     except (ValueError,KeyError,TypeError,jsonschema.ValidationError):pass
     return None
@@ -192,7 +192,7 @@ class GraphActionsDialog(QDialog):
                 raw_mapping=', '.join(str(i)+' → '+json.dumps(v,ensure_ascii=False) for i,v in enumerate(graph.vertices))
                 mapping=QLabel(UiText('以下顶点参数使用编号：'+raw_mapping,'Use these vertex indices: '+raw_mapping))
                 mapping.setWordWrap(True);mapping.setTextFormat(Qt.TextFormat.PlainText);box.addWidget(mapping)
-            from .app import ParameterField
+            from .parameters import ParameterField
             for parameter,schema in definition['parameters']['properties'].items():
                 if parameter in ('kind','n','edges','positions','graph_document','vertex_labels','edge_labels') or (parameter=='vertices' and key!='layout'):continue
                 field=ParameterField(parameter,schema,guides[parameter],parameter in definition['parameters'].get('required',[]),definition)
@@ -217,7 +217,7 @@ class GraphActionsDialog(QDialog):
 
     def _build_styles(self,graph):
         from graph_research.graph_input.styles import style_schema,DEFAULTS
-        from .app import ParameterField
+        from .parameters import ParameterField
         titles={'vertex_color':'顶点颜色','edge_color':'统一边颜色','edge_colors':'逐边颜色','font_size':'字号（pt）','font_family':'字体类别','vertex_size':'顶点半径（pt）','line_width':'线宽（pt）','line_style':'线型','vertex_labels':'显示顶点标签','edge_labels':'显示边编号','weight_labels':'显示原始权重','vertex_label_offsets':'顶点标签偏移（pt）','edge_label_offsets':'边标签偏移（pt）','vertex_texts':'自定义顶点显示文本','tension':'曲线张力','continuity':'曲线连续性','bias':'曲线偏向'}
         hints={'vertex_label_offsets':'按原始顶点标签填写，例如[{"vertex":0,"xy":[8,12]}]；xy单位pt，向右/向上为正。',
             'edge_label_offsets':'按边顺序从0编号，例如[{"edge_index":0,"xy":[3,8]}]。','vertex_texts':'仅改变显示文本，例如[{"vertex":0,"text":"v_0"}]，不改变顶点身份。',

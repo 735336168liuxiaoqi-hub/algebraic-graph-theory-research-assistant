@@ -34,6 +34,29 @@ def _schema_copy(schema):
     return json.loads(json.dumps(schema,allow_nan=False))
 
 
+@lru_cache(maxsize=128)
+def _check_serialized_schema(draft, schema_text):
+    """Cache only successful checks, keyed by draft and immutable schema content."""
+    draft.check_schema(json.loads(schema_text))
+
+
+def _check_schema(schema, draft):
+    # Extensions can replace tools and callers can mutate a schema in place.
+    # Never key this cache by tool name or share a mutable validator across calls.
+    _check_serialized_schema(draft, json.dumps(schema, ensure_ascii=False, allow_nan=False))
+
+
+def _validate_instances(schema, instances):
+    """Reuse the checked schema while preserving jsonschema.validate's error selection."""
+    draft = jsonschema.validators.validator_for(schema)
+    _check_schema(schema, draft)
+    validator = draft(schema)
+    for instance in instances:
+        error = jsonschema.exceptions.best_match(validator.iter_errors(instance))
+        if error is not None:
+            raise error
+
+
 def _annotate_nested(schema, common):
     if not isinstance(schema,dict):
         return
@@ -93,8 +116,7 @@ def enrich_tool(tool):
             if set(parameter['enum'])!=set(record['variants']):
                 raise ValueError(f"Family documentation differs from enum for {tool.name}")
             parameter['description'] += ' '+ '; '.join(f"{k}: {v}" for k,v in record['variants'].items())
-    for example in record['examples']:
-        jsonschema.validate(example['arguments'],schema)
+    _validate_instances(schema, (example['arguments'] for example in record['examples']))
     record.update(coverage='reviewed_native',defaults=defaults,
                   python_callable=f'{tool.function.__module__}.{tool.function.__qualname__}',
                   python_signature=str(signature))

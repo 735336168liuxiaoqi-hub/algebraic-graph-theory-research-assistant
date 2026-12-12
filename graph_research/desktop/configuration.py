@@ -8,7 +8,7 @@ from .widgets import QDialog,QFormLayout,QLineEdit,QComboBox,QCheckBox,QSpinBox,
 from graph_research.assistant.model_config import load_settings,validate_settings,save_configuration,normalize_endpoint
 from graph_research.assistant.model_profiles import load_profiles,save_profiles,credential_scope,public_name
 from graph_research.assistant.model_capabilities import reasoning_choices,EFFORT_LABELS
-from .app import label
+from .widgets import label
 from .i18n import UiText,bind
 
 

@@ -91,17 +91,26 @@ class ResultCatalog:
         safe_path(self.database,root=self.root)
         connection=sqlite3.connect(self.database,timeout=10);connection.row_factory=sqlite3.Row
         try:
-            if connection.execute('PRAGMA user_version').fetchone()[0] not in (0,1):raise ValueError('成果索引版本不受支持，原文件已保留。')
-            connection.executescript('''
-                CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, directory TEXT UNIQUE NOT NULL, mode TEXT NOT NULL,
-                  title TEXT NOT NULL, project TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, latest TEXT, state TEXT NOT NULL DEFAULT 'ready', updated REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, source_id TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL,
-                  sha256 TEXT, bytes INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, fingerprint TEXT, bundle TEXT, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS aliases(path TEXT NOT NULL, sha256 TEXT NOT NULL, source_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
-                  PRIMARY KEY(path,sha256,source_id));
-                CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, state TEXT NOT NULL, created REAL NOT NULL, data TEXT NOT NULL);
-                PRAGMA user_version=1;
-            ''')
+            version = connection.execute('PRAGMA user_version').fetchone()[0]
+            if version not in (0, 1):
+                raise ValueError('成果索引版本不受支持，原文件已保留。')
+            # Current catalogs can be viewed on a read-only drive. Keep the original
+            # initialization path for new or partially initialized databases.
+            tables = connection.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+                "AND name IN ('sources','artifacts','aliases','operations')"
+            ).fetchone()[0]
+            if version == 0 or tables != 4:
+                connection.executescript('''
+                    CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, directory TEXT UNIQUE NOT NULL, mode TEXT NOT NULL,
+                      title TEXT NOT NULL, project TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, latest TEXT, state TEXT NOT NULL DEFAULT 'ready', updated REAL NOT NULL);
+                    CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, source_id TEXT NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL,
+                      sha256 TEXT, bytes INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, fingerprint TEXT, bundle TEXT, created REAL NOT NULL);
+                    CREATE TABLE IF NOT EXISTS aliases(path TEXT NOT NULL, sha256 TEXT NOT NULL, source_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
+                      PRIMARY KEY(path,sha256,source_id));
+                    CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, state TEXT NOT NULL, created REAL NOT NULL, data TEXT NOT NULL);
+                    PRAGMA user_version=1;
+                ''')
             with connection:yield connection
         finally:connection.close()
 
@@ -115,22 +124,27 @@ class ResultCatalog:
         if row is None:raise ValueError('没有该成果版本。')
         return dict(row)
 
-    def _bundle(self,row):
-        bundle=json.loads(row['bundle']) if row.get('bundle') else {}
-        source=self.source(row['source_id'])
-        bundle.update(archive=row['path'],artifact_id=row['id'],result_id=row['source_id'],results_root=str(self.root),
-            result_name=source['title'],project=source['project'],availability=row['state'],automatic=row['kind']=='auto')
-        if row['state']=='ready':bundle['sha256_file']=str(row['path'])+'.sha256' if Path(str(row['path'])+'.sha256').is_file() else None
+    def _bundle(self, row, *, title, project):
+        """Resolve a catalog snapshot without opening a connection per record."""
+        target = safe_path(row['path'], root=self.root)
+        bundle = json.loads(row['bundle']) if row['bundle'] else {}
+        bundle.update(
+            archive=row['path'], artifact_id=row['id'], result_id=row['source_id'],
+            results_root=str(self.root), result_name=title, project=project,
+            availability=row['state'], automatic=row['kind'] == 'auto',
+        )
+        if row['state'] == 'ready':
+            sidecar = Path(row['path'] + '.sha256')
+            bundle['sha256_file'] = str(sidecar) if sidecar.is_file() else None
+            if not target.is_file():
+                bundle['availability'] = 'missing'
         return bundle
 
     def resolve(self,identifier,*,source_directory=None,expected_sha256=None):
         row=self.artifact(identifier);source=self.source(row['source_id'])
         if source_directory is not None and safe_path(source['directory'])!=safe_path(source_directory):raise ValueError('成果不属于该计算会话。')
         if expected_sha256 is not None and row['sha256']!=expected_sha256:raise ValueError('成果索引与原始摘要不一致。')
-        target=safe_path(row['path'],root=self.root)
-        value=self._bundle(row)
-        if row['state']=='ready' and not target.is_file():value['availability']='missing'
-        return value
+        return self._bundle(row, title=source['title'], project=source['project'])
 
     def find_alias(self,path,sha256,source_directory):
         with self.connect() as db:
@@ -215,16 +229,37 @@ class ResultCatalog:
         return removed
 
     def list_sources(self):
+        """Read counts and latest artifacts from the same SQLite snapshot."""
         with self.connect() as db:
-            rows=[dict(r) for r in db.execute('SELECT s.*,COUNT(a.id) AS versions,COALESCE(SUM(a.bytes),0) AS bytes FROM sources s LEFT JOIN artifacts a ON a.source_id=s.id AND a.state=\'ready\' GROUP BY s.id ORDER BY s.updated DESC')]
+            db.execute('BEGIN')
+            rows = [dict(row) for row in db.execute("""
+                SELECT s.*, COUNT(a.id) AS versions, COALESCE(SUM(a.bytes), 0) AS bytes
+                FROM sources s
+                LEFT JOIN artifacts a ON a.source_id = s.id AND a.state = 'ready'
+                GROUP BY s.id ORDER BY s.updated DESC
+            """)]
+            latest = {row['source_id']: row for row in db.execute("""
+                SELECT a.* FROM sources s
+                JOIN artifacts a ON a.id = s.latest AND a.source_id = s.id
+            """)}
         for row in rows:
-            row['results_root']=str(self.root)
-            row['latest_bundle']=self.resolve(row['latest']) if row['latest'] else None
+            row['results_root'] = str(self.root)
+            row['latest_bundle'] = None
+            if row['latest']:
+                artifact = latest.get(row['id'])
+                if artifact is None:
+                    raise ValueError('没有该成果版本。')
+                row['latest_bundle'] = self._bundle(artifact, title=row['title'], project=row['project'])
         return rows
 
-    def list_versions(self,source_id):
-        with self.connect() as db:rows=[dict(r) for r in db.execute('SELECT * FROM artifacts WHERE source_id=? ORDER BY created DESC',(source_id,))]
-        return [self.resolve(row['id']) for row in rows]
+    def list_versions(self, source_id):
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT a.*, s.title, s.project FROM artifacts a
+                JOIN sources s ON s.id = a.source_id
+                WHERE a.source_id = ? ORDER BY a.created DESC
+            """, (source_id,)).fetchall()
+        return [self._bundle(row, title=row['title'], project=row['project']) for row in rows]
 
     def pin(self,source_id,pinned):
         if type(pinned) is not bool:raise ValueError('保留标记必须为布尔值。')

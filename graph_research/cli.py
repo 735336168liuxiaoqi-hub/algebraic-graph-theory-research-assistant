@@ -7,13 +7,42 @@ import uuid
 from datetime import datetime
 
 
+_SIMPLE_USAGE = {
+    'doctor': ('', '检查运行环境、依赖和核心完整性。'),
+    'cancel': ('SESSION', '请求取消指定会话正在执行的计算。'),
+    'connect': ('', '打开模型与离线工具的交互式选择菜单。'),
+    'check-model': ('', '检查本地模型配置，不发起模型调用。'),
+    'subagent-schema': ('', '输出子任务与返回结果的 JSON Schema。'),
+    'call': ('TOOL_NAME JSON_ARGUMENTS', '按工具名称和 JSON 参数执行一次受保护计算。'),
+    'extend': ('REQUEST_JSON', '读取需求评估文件，生成扩展方案供用户确认。'),
+}
+
+
+def _parse_command(parser):
+    argv = sys.argv[1:]
+    # Let the selected command (and any nested parser) own its help flag.
+    # Keep the original parser for global options and the default demo.
+    options = argv[:argv.index('--')] if '--' in argv else argv
+    if not options or options[0].startswith('-') or not {'-h', '--help'}.intersection(options):
+        return parser.parse_known_args(argv)
+    args = parser.parse_args(argv[:1])
+    if args.command in _SIMPLE_USAGE:
+        arguments, description = _SIMPLE_USAGE[args.command]
+        help_parser = argparse.ArgumentParser(
+            prog=f'{parser.prog} {args.command}', usage=f'%(prog)s {arguments}'.rstrip(),
+            description=description,
+        )
+        help_parser.parse_args(['--help'])
+    return args, argv[1:]
+
+
 def _main():
     parser = argparse.ArgumentParser(description="原生Python图论科研助手")
     from graph_research import __version__
     parser.add_argument('--version',action='version',version='图论科研助手 '+__version__)
     parser.add_argument("command",nargs="?",default="demo",
                         choices=["doctor","demo","catalog","call","ask","resume","mcp","mcp-config","subagent","subagent-user","subagent-schema","connect","desktop","approvals","offline","standalone","chat","model","evaluate-api","view","export","verify-results","verify-spectrum","cancel","protect","extend","memory","experience","tool-library","check-model","edit","latex","docs"])
-    args, rest = parser.parse_known_args()
+    args, rest = _parse_command(parser)
     if args.command=='doctor':
         if rest:parser.error('doctor does not take extra arguments')
         from graph_research.runtime.diagnostics import environment_report
@@ -191,10 +220,6 @@ def _main():
         elif options.action in ('enable','disable'):store.set_enabled(options.user,options.action=='enable')
         print(json.dumps(store.profile(options.user),ensure_ascii=False,indent=2))
         return 0
-    from graph_research.tools.registry import ToolRegistry
-    from graph_research.tools.extensions import ToolStore
-    registry = ToolRegistry()
-    store = ToolStore(Path.cwd()/"tool_packages")
     if args.command == "ask":
         from graph_research.assistant.model import ConfiguredModel
         from graph_research.assistant.session import ResearchSession
@@ -206,6 +231,8 @@ def _main():
         ask.add_argument('--results-root',help='成果保存目录；默认使用成果中心的设置')
         ask.add_argument('--memory',action=argparse.BooleanOptionalAction,default=None,help='为此次会话启用/禁用记忆；启用需指定用户')
         options=ask.parse_args(rest)
+        from graph_research.tools.extensions import ToolStore
+        store = ToolStore(Path.cwd()/"tool_packages")
         output=Path(options.session) if options.session else Path.cwd()/'outputs'/('agent_'+uuid.uuid4().hex)
         pricing=json.loads(Path(options.pricing).read_text(encoding='utf-8')) if options.pricing else None
         from graph_research.assistant.result_catalog import ResultPreferences
@@ -232,19 +259,26 @@ def _main():
             result=session.reply(options.reply,model) if options.reply is not None else session.approve(options.approve,model) if options.approve else session.continue_run(model)
         _show_session(session,result)
         return 0
-    for error in store.load_into(registry):print('扩展已隔离：'+error['package']+'；'+error['error'],file=sys.stderr)
     if args.command == "catalog":
-        catalog = argparse.ArgumentParser(description="查看工具调用契约，不执行计算")
+        catalog = argparse.ArgumentParser(prog=f'{parser.prog} catalog', description="查看工具调用契约，不执行计算")
         catalog.add_argument("--tool",help="仅查看指定工具的完整说明")
         catalog.add_argument("--detail",choices=["full","model","index"],default="full")
         options = catalog.parse_args(rest)
+    elif args.command == "docs":
+        docs = argparse.ArgumentParser(prog=f'{parser.prog} docs', description="从同一来源生成模型JSON目录与功能手册")
+        docs.add_argument("--output",default="docs/model")
+        options = docs.parse_args(rest)
+
+    from graph_research.tools.registry import ToolRegistry
+    from graph_research.tools.extensions import ToolStore
+    registry = ToolRegistry()
+    store = ToolStore(Path.cwd()/"tool_packages")
+    for error in store.load_into(registry):print('扩展已隔离：'+error['package']+'；'+error['error'],file=sys.stderr)
+    if args.command == "catalog":
         value = registry.describe(options.tool) if options.tool else registry.catalog(detail=options.detail)
         print(json.dumps(value,ensure_ascii=False,indent=2))
     elif args.command == "docs":
         from graph_research.tools.contracts import export_documentation
-        docs = argparse.ArgumentParser(description="从同一来源生成模型JSON目录与功能手册")
-        docs.add_argument("--output",default="docs/model")
-        options = docs.parse_args(rest)
         print(json.dumps(export_documentation(registry,options.output),ensure_ascii=False,indent=2))
     elif args.command == "call":
         if len(rest) != 2: parser.error("call requires TOOL_NAME and JSON_ARGUMENTS")

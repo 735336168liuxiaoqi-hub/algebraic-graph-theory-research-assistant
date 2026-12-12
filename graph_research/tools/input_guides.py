@@ -10,6 +10,8 @@ import math
 
 import jsonschema
 
+from .contracts import _validate_instances
+
 
 NOTES={
     'combinatorial_plot':'先选择操作。逐步格路径steps中0向上、1向右；按步序号生成时right_steps从0计数。棋盘matrix按行输入，非零格着色，行号沿y轴自下向上；矩形bounds为[xmin,ymin,xmax,ymax]。',
@@ -128,7 +130,13 @@ def format_hint(schema):
 
 
 def input_guide(definition):
-    parameters=definition['parameters'];required=set(parameters.get('required',[]));fields=[]
+    parameters = definition['parameters']
+    documentation = definition.get('documentation', {})
+    complete = copy.deepcopy(documentation.get('examples', []))
+    if complete:
+        _validate_instances(parameters, (example['arguments'] for example in complete))
+    required = set(parameters.get('required', []))
+    fields = []
     for name,schema in parameters.get('properties',{}).items():
         example=field_example(definition,name)
         if name in required:omission='必填，不能留空；从示例开始时可回车保留已填值。'
@@ -145,9 +153,6 @@ def input_guide(definition):
         notes.append('边表每项列出该边的成员；如需孤立点，vertices填写全部顶点。绘图/导出可以使用字符串标签。')
     if name=='hypergraph_plot':notes.append('简单图的每条边写成两个顶点，例如[[0,1],[1,2]]；绘图后可在结果中调整布局。')
     if 'positions' in properties:notes.append('positions可省略使用自动布局；手填时每项为{"vertex":标签,"xy":[x,y]}，必须覆盖全部顶点且坐标不能全相同。')
-    complete=copy.deepcopy(definition.get('documentation',{}).get('examples',[]))
-    for example in complete:jsonschema.validate(example['arguments'],parameters)
-    documentation=definition.get('documentation',{})
     return {'name':name,'summary':documentation.get('summary',definition['description']),
             'preconditions':copy.deepcopy(documentation.get('preconditions',[])),
             'limits':copy.deepcopy(documentation.get('limits',[])),

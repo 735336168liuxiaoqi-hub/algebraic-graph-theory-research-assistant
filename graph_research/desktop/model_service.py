@@ -9,6 +9,25 @@ from graph_research.assistant.offline import grouped_tools
 from .service import DesktopWorkspace
 
 
+def is_standalone_chat(document):
+    """Use the same session boundary for discovery and opening on disk."""
+    if not isinstance(document, dict):
+        return False
+    context = document.get("task_context", {})
+    if not isinstance(context, dict):
+        return False
+    if not context or context.get("interaction_mode") == "standalone_chat":
+        return True
+    # The desktop research toggle saves only this execution profile before
+    # the first request. A delegated task has additional host-owned fields.
+    exports = document.get("exports")
+    return (
+        context == {"execution": {"mode": "research", "research": {}}}
+        and isinstance(exports, dict)
+        and exports.get("mode") == "api"
+    )
+
+
 class ModelWorkspace(DesktopWorkspace):
     RESULT_MODE='api'
     def _bind(self,session):
@@ -28,8 +47,7 @@ class ModelWorkspace(DesktopWorkspace):
     def open_session(self,directory):
         from pathlib import Path
         saved,_=read_json(Path(directory)/'session.json',recover=True)
-        context=saved.get('task_context',{})
-        if context and context.get('interaction_mode')!='standalone_chat':
+        if not is_standalone_chat(saved):
             raise ValueError('请选择独立模型对话会话；本地工具与主agent任务由各自入口继续。')
         session=ResearchSession(directory,results_directory=self.results_preferences.active,results_mode='api')
         # A process that ended abruptly must never silently replay an API call.

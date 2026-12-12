@@ -11,6 +11,7 @@ import jsonschema
 
 from graph_research.registry import ToolRegistry,Tool
 from graph_research.documentation import conventions,export_documentation,function_definitions,_source
+from graph_research.tools.input_guides import input_guide
 from graph_research.agent import build_agent
 from graph_research.extensions import ToolStore
 
@@ -80,6 +81,43 @@ class DocumentationTests(unittest.TestCase):
         with patch('graph_research.documentation._source',return_value=data):
             with self.assertRaisesRegex(ValueError,'Operation documentation differs'):
                 ToolRegistry()
+
+    def test_input_guide_rechecks_every_example_and_changed_schema(self):
+        definition = {
+            'name': 'guide_fixture',
+            'description': 'Example checks',
+            'parameters': {'type': 'object', 'properties': {'n': {'type': 'integer'}}},
+            'documentation': {'examples': [{'arguments': {'n': 3}}, {'arguments': {'n': 4}}]},
+        }
+        input_guide(definition)
+        second = definition['documentation']['examples'][1]['arguments']
+        second['n'] = '4'
+        with self.assertRaises(jsonschema.ValidationError) as error:
+            input_guide(definition)
+        self.assertEqual(list(error.exception.absolute_path), ['n'])
+        second['n'] = 4
+        definition['parameters']['properties']['n']['maximum'] = 'invalid'
+        with self.assertRaises(jsonschema.SchemaError):
+            input_guide(definition)
+
+    def test_extension_calls_honor_declared_draft_and_changed_parameters(self):
+        registry = ToolRegistry()
+        schema = {
+            '$schema': 'http://json-schema.org/draft-07/schema#',
+            'type': 'object',
+            'properties': {'n': {'type': 'integer'}, 'm': {'type': 'integer'}},
+            'dependencies': {'n': ['m']},
+        }
+        registry.register(Tool('draft_fixture', 'Draft 7', schema, lambda **args: args,
+                               'fixture_tested_experimental'))
+        self.assertEqual(registry.call('draft_fixture', {'n': 2, 'm': 1}), {'n': 2, 'm': 1})
+        with self.assertRaises(jsonschema.ValidationError) as error:
+            registry.call('draft_fixture', {'n': 2})
+        self.assertEqual(error.exception.validator, 'dependencies')
+        registry.tools['draft_fixture'].parameters['properties']['n']['maximum'] = 1
+        with self.assertRaises(jsonschema.ValidationError) as error:
+            registry.call('draft_fixture', {'n': 2, 'm': 1})
+        self.assertEqual(error.exception.validator, 'maximum')
 
     def test_generated_files_are_portable_and_do_not_execute_calculations(self):
         registry=ToolRegistry()

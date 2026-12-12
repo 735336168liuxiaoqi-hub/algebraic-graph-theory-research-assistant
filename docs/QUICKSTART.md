@@ -128,14 +128,22 @@ To use chat, configure a model as described in section 4. To delegate from a hos
 
 1. Choose **Local tools / 本地工具**.
 2. Under **普通图** (Graphs), select **图的基本信息** (`graph_invariants`).
-3. Set graph type to `path` and vertex count to `5`, or use **填入示例** (Fill example).
+3. Set graph type to `path` and vertex count to `5`, or use **填入示例** (Example).
 4. Click **开始计算** (Start computation).
 5. Expect 5 vertices, 4 edges, diameter 4 and degrees `[1,2,2,2,1]`.
-6. Inspect the overview, tables, graphics/files and raw data. **查看结构图** means View structure.
+6. Inspect the overview, tables, graphics/files and raw data. Use **Preview / 查看结构图** to inspect the graph.
 
-Required fields must be filled. Optional fields are enabled by checkboxes. Dropdowns have localized names and contextual hover help; **说明与示例** means Help and examples. Full JSON and parameter-file import are also available. Filling/importing parameters prepares a form without starting computation.
+Required fields must be filled. Optional fields are enabled by checkboxes. Dropdowns have localized names and contextual hover help; **Help / 说明与示例** expands the input rules. Full JSON and parameter-file import are also available. Filling/importing parameters prepares a form without starting computation.
 
 See the [input manual — Chinese](OFFLINE_INPUTS.md) and [importable examples](../examples/offline-inputs).
+
+### Compare two runs
+
+Press **Ctrl+K**, type `graph_spectrum` and press **Enter**. In **Full JSON**, enter `{"kind":"path","n":5,"matrix":"A"}`. Press **Ctrl+Enter** and check that the spectral radius is about 1.73205. Change `n` to 7 and run again. Click a recent run to inspect it without changing your inputs. Double-click a run to replace that tool’s draft with the saved inputs. Review them before running.
+
+Switching tools within the same session keeps the form, graph bindings and unfinished JSON. Valid JSON updates the form. If a warning appears, the active tab determines which inputs will run. Resetting, importing, loading an example or changing sessions can discard unsaved edits.
+
+Under **Tables**, press **Ctrl+C** to copy your selection at full precision. With no selection, this copies the preview, limited to 128 rows and 32 columns. Use **Save JSON** for the full record.
 
 ### Enter your own graph
 
@@ -175,6 +183,8 @@ Graph summaries distinguish vertices, edges/arcs and hyperedges, including singu
 A path of unspecified length is a symbolic diagram, not a fully defined computation graph. Fix its parameters and expand it into a concrete graph before numerical calculation.
 
 ## 4. API research chat
+
+Search saved conversations by their first question. Press **Enter** to open the first match. **Copy source** keeps the answer’s Markdown and formulas intact.
 
 ### Configure a model
 
@@ -311,6 +321,8 @@ Other examples cover cyclic hypergraphs, hypertrees and optional CPU CEM. Schedu
 ### Results
 
 **导出结果包** (Export result bundle) saves the conversation's calculations and registered artifacts up to that point. Export again after further work. Bundles can contain parameters, scientific data, receipts and image/TeX files. Check actual export status/content rather than relying on a filename.
+
+Use **Ctrl+F** in the result center to search by title, project or ID. Combine terms with spaces, sort by clicking a column heading and refresh with **F5**. Check which items remain selected after filtering before starting a bulk action.
 
 Open **成果 → 成果中心** (Results → Result center) for project organization, snapshots, keep flags, cleanup previews and recovery. The window shows the actual result location; MCP can set `--results-root` explicitly.
 

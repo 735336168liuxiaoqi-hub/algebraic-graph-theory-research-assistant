@@ -312,3 +312,21 @@ class QtLanguageController:
         self.application.removeTranslator(self.translator)
         if language()=='zh' and self.translator.load('qtbase_zh_CN',QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
             self.application.installTranslator(self.translator)
+
+def label(text, object_name=None, *, raw=False):
+    result = QLabel()
+    result.setProperty('i18n_raw', raw)
+    result.setTextFormat(Qt.TextFormat.PlainText)
+    result.setWordWrap(True)
+    result.setText(text)
+    if object_name:
+        result.setObjectName(object_name)
+    return result
+
+
+def scroll_panel(widget):
+    widget.setObjectName("paper")
+    area = W.QScrollArea()
+    area.setWidgetResizable(True)
+    area.setWidget(widget)
+    return area

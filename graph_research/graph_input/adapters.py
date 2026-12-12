@@ -134,8 +134,8 @@ def validate_bindings(definition,arguments,bindings):
     return result
 
 
-def validate_sources(definition,arguments,sources):
-    """Worker-side verification of the original graph and exact numbered inputs."""
+def _rebuild_sources(definition, arguments, sources):
+    """Rebuild and verify graph patches before loading a saved computation."""
     if not isinstance(sources,list) or not 1<=len(sources)<=12:raise GraphInputError('图输入来源列表无效。')
     bindings=[]
     for source in sources:
@@ -151,7 +151,17 @@ def validate_sources(definition,arguments,sources):
         bindings.append({**source,'patch':prepared['patch']})
     result=validate_bindings(definition,arguments,bindings)
     if result!=sources:raise GraphInputError('图输入来源未规范化。')
-    return result
+    return bindings, result
+
+
+def bindings_from_sources(definition, arguments, sources):
+    """Return usable graph patches only after revalidating their provenance."""
+    return _rebuild_sources(definition, arguments, sources)[0]
+
+
+def validate_sources(definition, arguments, sources):
+    """Worker-side verification of the original graph and exact numbered inputs."""
+    return _rebuild_sources(definition, arguments, sources)[1]
 
 
 def result_graph(observation):

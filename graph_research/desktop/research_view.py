@@ -90,7 +90,7 @@ class AnswerView(QTextBrowser):
 class BudgetDialog(QDialog):
     def __init__(self,session,parent=None):
         super().__init__(parent);self.session=session;self.setWindowTitle('任务预算与用量');self.resize(660,650)
-        from .app import label
+        from .widgets import label
         current=session.workflow_usage();policy=current.get('policy',session.workflow.data['policy']);layout=QVBoxLayout(self)
         layout.addWidget(label(usage_text(current),'sectionTitle'))
         layout.addWidget(label('同一任务的澄清、暂停与重启沿用累计用量；已发生请求的单价不追溯改写。保存设置不请求模型。','muted'))

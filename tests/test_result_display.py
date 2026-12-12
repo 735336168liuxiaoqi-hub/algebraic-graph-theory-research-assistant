@@ -3,6 +3,7 @@ import base64
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -138,6 +139,83 @@ class ResultDisplayTests(unittest.TestCase):
                         input_fn=lambda _:next(values),print_fn=lambda _:None)
             browser.assert_called_once()
         self.assertEqual(len(session.state['observations']),1)
+
+
+class ResultTableTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            raise unittest.SkipTest('Optional PySide6 desktop dependency is unavailable')
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        from graph_research.desktop.i18n import language, set_language
+        from graph_research.desktop.result_table import ResultTable
+        self.addCleanup(set_language, language())
+        set_language('zh')
+        self.view = ResultTable()
+        self.addCleanup(self.app.processEvents)
+        self.addCleanup(self.view.deleteLater)
+        self.addCleanup(self.view.close)
+
+    def test_field_change_resets_sparse_cells_selection_and_empty_state(self):
+        self.view.set_fields({'matrix': [[1, 2], [3, 4]], 'edges': [[6], [8, 9]]})
+        self.view.table.selectRow(0)
+        self.view.selector.setCurrentIndex(1)
+        self.assertFalse(self.view.table.selectedIndexes())
+        self.assertIsNone(self.view.table.item(0, 1))
+        self.view.copy_button.click()
+        self.assertEqual(self.app.clipboard().text().splitlines(), ['6\t', '8\t9'])
+        self.view.set_fields({})
+        self.assertFalse(self.view.copy_button.isEnabled())
+        self.assertEqual(self.view.table.rowCount(), 0)
+        self.assertEqual(self.view.table.columnCount(), 0)
+        self.assertEqual(self.view.selector.count(), 0)
+
+    def test_copy_keeps_full_precision_and_omits_unselected_cells_after_translation(self):
+        from graph_research.desktop.i18n import set_language
+        value = 1.23456789012345
+        self.view.set_fields({'matrix': [[value, 42], ['完全图', True]]})
+        self.view.table.item(0, 0).setSelected(True)
+        self.view.table.item(1, 1).setSelected(True)
+        set_language('en')
+        self.assertEqual(self.view.copy_button.text(), 'Copy selection')
+        self.assertEqual(self.view.table.item(1, 0).text(), '完全图')
+        self.assertEqual(self.view.table.item(1, 1).text(), 'Yes')
+        self.assertIn(repr(value), self.view.table.item(0, 0).toolTip())
+        self.view.copy_button.click()
+        self.assertEqual(self.app.clipboard().text().splitlines(), [repr(value) + '\t', '\ttrue'])
+
+    def test_copy_shortcut_and_long_preview_access_only_visible_values(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from graph_research.desktop.result_table import MAX_COLUMNS, MAX_ROWS
+
+        class BoundedVector(list):
+            def __iter__(self):
+                raise AssertionError('Avoid scanning or copying the whole result')
+
+        vector = BoundedVector(range(50000))
+        self.view.set_fields({'spectrum': vector, 'matrix': [list(range(1000))]})
+        self.assertEqual(self.view.table.rowCount(), MAX_ROWS)
+        self.assertTrue(self.view.table.verticalHeader().isHidden())
+        self.assertIn(self.view.table.horizontalHeaderItem(0).text(), ('索引','Index'))
+        self.assertIn('50000', self.view.note.text())
+        self.view.show()
+        self.view.table.setFocus()
+        self.app.processEvents()
+        self.view.table.selectRow(3)
+        QTest.keyClick(self.view.table, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.app.clipboard().text(), '3\t3')
+        self.view.selector.setCurrentIndex(1)
+        self.assertEqual(self.view.table.columnCount(), MAX_COLUMNS)
+        self.assertFalse(self.view.table.verticalHeader().isHidden())
+        self.view.copy()
+        self.assertEqual(self.app.clipboard().text().split('\t'), list(map(str, range(MAX_COLUMNS))))
 
 
 if __name__=='__main__':unittest.main()

@@ -40,6 +40,14 @@ class ChatDesktopTests(unittest.TestCase):
         self.assertFalse(self.window.research_mode.isEnabled())
         self.assertEqual(self.window.view_turns[-1]['research']['outcome'],'completed')
         self.assertEqual(len(self.window.view_turns[-1]['research']['independent_witnesses']),1)
+        directory = self.workspace.session.directory
+        self.window.new_session()
+        self.window.history_panel.search.setText("单谱性和可控性")
+        with patch("httpx.Client", side_effect=AssertionError("Opening history must not send a request")):
+            self.window.history_panel.search.returnPressed.emit()
+        self.assertEqual(self.workspace.session.directory, directory)
+        self.assertEqual(self.window.view_state["status"], "research_complete")
+        self.assertTrue(self.window.research_mode.isChecked())
 
     @classmethod
     def setUpClass(cls):
@@ -62,12 +70,123 @@ class ChatDesktopTests(unittest.TestCase):
         self.window.composer.setPlainText(text);self.window.send_message();self.wait()
         self.assertIsNone(self.window.last_error)
 
+    def test_history_search_reads_old_titles_on_demand_and_reuses_unchanged_entries(self):
+        from graph_research.desktop.chat_history import read_json
+
+        def save(number, document):
+            directory = self.workspace.directory / f"session_{number:012x}"
+            directory.mkdir(exist_ok=True)
+            path = directory / "session.json"
+            path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+            os.utime(path, (1_700_000_000 + number,) * 2)
+            return path
+
+        question = "完全图" * 30 + "\nPerron 估计"
+        old = save(0, {"state": {"question": question}})
+        for number in range(1, 83):
+            save(number, {"state": {"question": f"路径图 {number}"}})
+        history = self.window.history_panel
+        with patch("graph_research.desktop.chat_history.read_json", wraps=read_json) as reader:
+            self.window.refresh_sessions()
+            self.assertLessEqual(reader.call_count, history.MAX_ROWS)
+            self.assertEqual(history.sessions.count(), history.MAX_ROWS)
+            reader.reset_mock()
+            self.window.refresh_sessions()
+            reader.assert_not_called()
+            history.search.setText("perron   估计")
+            history.search.returnPressed.emit()
+            self.assertEqual(self.workspace.session.directory, old.parent)
+            self.assertEqual(history.sessions.count(), 1)
+            self.assertIn("Perron", history.sessions.item(0).toolTip())
+            self.assertLessEqual(len(history.sessions.item(0).text()), 55)
+            reader.reset_mock()
+            save(0, {"state": {"question": "修改后的问题"}})
+            self.window.refresh_sessions()
+            self.assertEqual(reader.call_count, 1)
+            self.assertEqual(history.sessions.count(), 0)
+            self.assertFalse(history.empty.isHidden())
+            history.search.clear()
+            self.window.refresh_sessions()
+            self.assertEqual(history.sessions.currentItem().text(), "修改后的问题")
+            old.unlink()
+            self.window.new_session()
+            self.assertNotIn(old, history._titles)
+
+    def test_history_ignores_invalid_cleared_and_delegated_records(self):
+        history = self.window.history_panel
+        for number, document in enumerate((
+                None, {"state": None}, {"cleared": True}, {"task_context": "malformed"},
+                {"task_context": {"interaction_mode": "offline_tools"}},
+                {"task_context": {"request_id": "delegated"}},
+                {"task_context": {"execution": {"mode": "research", "research": {}}}, "exports": {"mode": "mcp"}},
+                {"task_context": {"execution": {"mode": "research", "research": {}},
+                                  "request_id": "delegated"}, "exports": {"mode": "api"}},
+                {"question": "legacy question"})):
+            directory = self.workspace.directory / f"session_{number:012x}"
+            directory.mkdir()
+            (directory / "session.json").write_text(json.dumps(document), encoding="utf-8")
+        self.window.refresh_sessions()
+        self.assertEqual(history.sessions.count(), 2)
+        self.assertEqual(history.sessions.item(1).text(), "legacy question")
+        self.window.composer.setPlainText("科研草稿")
+        history.search.setText("missing")
+        history.search.returnPressed.emit()
+        self.assertEqual(self.window.composer.toPlainText(), "科研草稿")
+        self.assertEqual(history.sessions.count(), 0)
+
+    def test_only_changed_turns_render_and_result_buttons_use_the_latest_snapshot(self):
+        from PySide6.QtWidgets import QPushButton, QToolButton
+        from graph_research.desktop.research_view import AnswerView, answer_html
+
+        first_answer = "**谱半径**\n\n" + "x" * 65000 + "\n$\\rho(G)$"
+        turn = {"number": 1, "user_request": "求谱", "answer": first_answer,
+                "status": "tool_results_available", "observation_start": 0, "observation_end": 1}
+        record = {"tool": "graph_invariants", "arguments": {"n": 3}, "ok": True, "result": {"order": 3}}
+        messages = self.window.messages
+        self.window.view_turns = [turn]
+        self.window.view_state = {"observations": [record]}
+        with patch("graph_research.desktop.research_view.answer_html", wraps=answer_html) as render:
+            self.window.render_conversation()
+            self.assertEqual(render.call_count, 1)
+            first = messages.column.itemAt(0).widget()
+            view = first.findChild(AnswerView)
+            with patch("graph_research.desktop.chat.QApplication.clipboard") as clipboard:
+                first.findChild(QToolButton).click()
+                clipboard.return_value.setText.assert_called_once_with(first_answer)
+            self.window.view_turns = [dict(turn, updated_at="later")]
+            self.window.render_conversation()
+            self.assertEqual(render.call_count, 1)
+            self.window.view_turns.append(dict(turn, number=2, answer="第二轮", observation_start=1))
+            self.window.render_conversation()
+            self.assertEqual(render.call_count, 2)
+            latest = dict(record, result={"tag": "updated"})
+            self.window.view_state = {"observations": [latest]}
+            self.window.view_turns[-1]["answer"] = "补充回答"
+            self.window.render_conversation()
+            self.assertEqual(render.call_count, 3)
+            self.assertIs(messages.column.itemAt(0).widget().findChild(AnswerView), view)
+            captured = []
+            messages.observation_requested.disconnect(self.window.show_observation)
+            messages.observation_requested.connect(captured.append)
+            first.findChild(QPushButton).click()
+            self.assertEqual(captured, [latest])
+            self.assertIsNot(captured[0]["result"], latest["result"])
+            self.window.view_turns.clear()
+            self.window.render_conversation()
+            self.assertEqual(messages.column.count(), 2)
+
     def test_dual_mode_switch_keeps_local_forms_and_separate_model_history_without_requests(self):
         shell=IntegratedWindow(DesktopWorkspace(self.root/'both'))
         with patch('httpx.Client',side_effect=AssertionError('No startup network')):
             shell.offline.fields['n'].set_value(7);shell.modes.setCurrentIndex(1)
             self.assertIsNotNone(shell.chat);self.assertFalse(shell.chat.workspace.session.state)
+            self.assertTrue(shell.chat.model_menu.menuAction().isVisible())
+            self.assertFalse(shell.offline.file_menu.menuAction().isVisible())
+            self.assertTrue(shell.chat.menuBar().isHidden())
             shell.modes.setCurrentIndex(0);self.assertEqual(shell.offline.collect_arguments()['n'],7)
+            self.assertFalse(shell.chat.model_menu.menuAction().isVisible())
+            self.assertTrue(shell.offline.file_menu.menuAction().isVisible())
+            self.assertTrue(shell.offline.menuBar().isHidden())
             self.assertNotEqual(shell.offline.workspace.session.directory,shell.chat.workspace.session.directory)
         shell.close();shell.deleteLater();self.app.processEvents()
 

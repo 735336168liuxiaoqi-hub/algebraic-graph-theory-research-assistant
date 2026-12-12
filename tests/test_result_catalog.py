@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from graph_research.assistant.session import ResearchSession
 from graph_research.assistant.offline import OfflineToolSession
 from graph_research.assistant.result_catalog import ResultCatalog,ResultPreferences,resolve_bundle
@@ -15,6 +16,66 @@ class ResultCatalogTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
         self.catalog=ResultCatalog(self.root/'成果')
     def session(self):return ResearchSession(self.root/'session',self.root/'packages',results_directory=self.catalog.root)
+
+    def test_current_catalog_reads_do_not_require_schema_writes(self):
+        import sqlite3
+        with self.catalog.connect() as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+        connect = sqlite3.connect
+        original = self.catalog.database.read_bytes()
+
+        def readonly(path, **kwargs):
+            return connect(Path(path).as_uri() + "?mode=ro", uri=True, **kwargs)
+
+        with patch("graph_research.assistant.result_catalog.sqlite3.connect", side_effect=readonly):
+            self.assertEqual(self.catalog.list_sources(), [])
+            self.assertIsNone(self.catalog.find_alias(self.root / "old.zip", "a" * 64, self.root))
+        self.assertEqual(self.catalog.database.read_bytes(), original)
+
+    def test_partial_catalog_is_initialized_and_future_format_is_left_untouched(self):
+        with self.catalog.connect() as db:
+            db.execute("DROP TABLE aliases")
+        with self.catalog.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM aliases").fetchone()[0], 0)
+            db.execute("PRAGMA user_version=2")
+        original = self.catalog.database.read_bytes()
+        with self.assertRaises(ValueError):
+            self.catalog.list_sources()
+        self.assertEqual(self.catalog.database.read_bytes(), original)
+
+    def test_bulk_catalog_reads_once_and_preserves_latest_and_missing_versions(self):
+        for index in range(3):
+            session = ResearchSession(self.root / f'session-{index}', results_directory=self.catalog.root)
+            session.ask(f'分析 {index}', ScriptedModel([{'action': 'final', 'answer': '结果'}]))
+        session.export_results()
+        latest = self.catalog.source(session.session_id)['latest']
+        Path(self.catalog.artifact(latest)['path']).unlink()
+        with patch.object(self.catalog, 'connect', wraps=self.catalog.connect) as connect:
+            sources = self.catalog.list_sources()
+            self.assertEqual(connect.call_count, 1)
+            connect.reset_mock()
+            versions = self.catalog.list_versions(session.session_id)
+            self.assertEqual(connect.call_count, 1)
+        self.assertEqual(len(sources), 3)
+        for source in sources:
+            self.assertEqual(source['latest_bundle'], self.catalog.resolve(source['latest']))
+        self.assertEqual(len(versions), 2)
+        self.assertEqual(versions[0]['availability'], 'missing')
+        self.assertEqual(versions[1]['availability'], 'ready')
+        self.assertEqual(versions[0]['artifact_id'], latest)
+        self.assertEqual(sources[0]['versions'], 2)
+
+    def test_bulk_catalog_rejects_latest_artifact_from_another_source(self):
+        first = self.session()
+        second = ResearchSession(self.root / 'other', results_directory=self.catalog.root)
+        for session in (first, second):
+            session.ask('分析', ScriptedModel([{'action': 'final', 'answer': '结果'}]))
+        with self.catalog.connect() as db:
+            db.execute('UPDATE sources SET latest = ? WHERE id = ?',
+                       (first.result_bundle['artifact_id'], second.session_id))
+        with self.assertRaises(ValueError):
+            self.catalog.list_sources()
+
     def test_automatic_latest_retention_reuse_and_snapshot(self):
         session=self.session();session.ask('P5直径',ScriptedModel([{'action':'final','answer':'待计算'}]));first=dict(session.result_bundle)
         session._finalize_output();self.assertEqual(first['artifact_id'],session.result_bundle['artifact_id'])
